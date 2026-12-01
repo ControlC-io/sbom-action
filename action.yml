@@ -20,14 +20,48 @@ inputs:
   token:
     description: Token that can push packages to the image's repository.
     default: ${{ github.token }}
+outputs:
+  syft-downloaded:
+    description: >-
+      `true` when this use of the action downloaded Syft, `false` when its archive was already there: restored
+      from the Actions cache, or left by an earlier use of the action in the same job.
+    value: ${{ steps.syft.outputs.downloaded }}
 runs:
   using: composite
   steps:
+    # Syft's archive is kept in the repository's Actions cache, so a job downloads it only when the cache has not
+    # got it: GitHub now and then refuses the download of a release asset, and a job that could not install Syft
+    # failed its whole build (install-syft.sh says more).
+    #
+    # The version of Syft is written here and nowhere else. The SHA-256 of its archives are in syft.sha256:
+    # change both together (a unit test fails while syft.sha256 names the archives of another version).
+    - name: Which Syft
+      id: syft-version
+      shell: bash
+      run: echo "version=1.57.1" >> "$GITHUB_OUTPUT"
+
+    - name: Look for the Syft archive in the cache
+      id: syft-cache
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ runner.temp }}/sbom-action-syft/archive
+        key: sbom-action-syft-${{ steps.syft-version.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
     - name: Install Syft
       id: syft
-      uses: anchore/sbom-action/download-syft@v0.24.3
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SYFT_VERSION: ${{ steps.syft-version.outputs.version }}
+      run: bash "${GITHUB_ACTION_PATH}/install-syft.sh" "$SYFT_VERSION" "${RUNNER_TEMP}/sbom-action-syft" "${GITHUB_ACTION_PATH}/syft.sha256"
+
+    # Saved here, not at the end of the job: a later step that fails must not cost the next job its download.
+    - name: Keep the Syft archive for the next jobs
+      if: steps.syft.outputs.downloaded == 'true'
+      uses: actions/cache/save@v6.1.0
       with:
-        syft-version: v1.57.1
+        path: ${{ runner.temp }}/sbom-action-syft/archive
+        key: ${{ steps.syft-cache.outputs.cache-primary-key }}
 
     - name: Install ORAS
       uses: oras-project/setup-oras@v2.0.3

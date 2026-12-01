@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       REPO: ghcr.io/controlc-io/sbom-action-test
+    outputs:
+      image-only-digest: ${{ steps.build-image-only.outputs.digest }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -43,6 +45,7 @@ jobs:
           tags: ghcr.io/controlc-io/sbom-action-test:sha-${{ github.sha }}
 
       - name: Run the action
+        id: sbom
         uses: ./
         with:
           image: ghcr.io/controlc-io/sbom-action-test@${{ steps.build.outputs.digest }}
@@ -115,6 +118,7 @@ jobs:
           tags: ghcr.io/controlc-io/sbom-action-test:sha-${{ github.sha }}-image-only
 
       - name: Run the action with lockfile none
+        id: sbom-image-only
         uses: ./
         with:
           image: ghcr.io/controlc-io/sbom-action-test@${{ steps.build-image-only.outputs.digest }}
@@ -138,3 +142,50 @@ jobs:
           jq -e '[.components[] | select(.type=="operating-system" and .name=="alpine")] | length == 1' sbom-image-only.json
           jq -e '[.components[] | select(.properties[]? | .name=="controlc:bundled")] | length == 0' sbom-image-only.json
           jq -e '[.dependencies[]? | select(.ref=="controlc:root")] | length == 0' sbom-image-only.json
+
+      # ---- Syft is installed once ---------------------------------------------------------------
+      # Each use must say true or false: an output that says nothing would hide a broken wiring.
+      - name: The second use of the action downloaded no Syft
+        env:
+          FIRST: ${{ steps.sbom.outputs.syft-downloaded }}
+          SECOND: ${{ steps.sbom-image-only.outputs.syft-downloaded }}
+        run: |
+          set -euo pipefail
+          echo "syft-downloaded: first use \"${FIRST}\", second use \"${SECOND}\""
+          case "$FIRST" in
+            true | false) ;;
+            *)
+              echo "::error::the first use of the action did not say whether it downloaded Syft (syft-downloaded is \"${FIRST}\")"
+              exit 1
+              ;;
+          esac
+          if [ "$SECOND" != false ]; then
+            echo "::error::the second use of the action had the archive the first one left in the job: syft-downloaded should be false, it is \"${SECOND}\""
+            exit 1
+          fi
+
+  # A new job is a new machine: the Syft archive it finds, it finds in the Actions cache, where the job above
+  # (or an earlier run) saved it. Without this job the tests would pass with a cache that never worked.
+  syft-from-the-cache:
+    needs: self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Run the action on a new machine
+        id: sbom
+        uses: ./
+        with:
+          image: ghcr.io/controlc-io/sbom-action-test@${{ needs.self-test.outputs.image-only-digest }}
+          lockfile: none
+
+      - name: It found the archive in the cache
+        env:
+          DOWNLOADED: ${{ steps.sbom.outputs.syft-downloaded }}
+        run: |
+          set -euo pipefail
+          echo "syft-downloaded: \"${DOWNLOADED}\""
+          if [ "$DOWNLOADED" != false ]; then
+            echo "::error::the job before this one had the archive saved in the Actions cache: syft-downloaded should be false, it is \"${DOWNLOADED}\""
+            exit 1
+          fi
