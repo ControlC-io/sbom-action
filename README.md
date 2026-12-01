@@ -27,7 +27,8 @@ An empty `lockfile` still auto-detects and fails if neither lockfile is in the c
 
 ## What it does
 
-1. Syft (pinned) scans the pushed image: OS packages, runtimes, anything installed in the image.
+1. Syft (pinned; from the Actions cache, or downloaded: see [Installing Syft](#installing-syft)) scans
+   the pushed image: OS packages, runtimes, anything installed in the image.
 2. Syft scans the checkout, which reads the lockfile.
 3. `merge.mjs` computes the app's **production** dependency closure from the `package.json` files
    and the lockfile, `pnpm-lock.yaml` (v9) or `package-lock.json` (v2/v3), chosen by file name (the app's `dependencies`, `optionalDependencies`, `peerDependencies`, plus the
@@ -69,6 +70,52 @@ To find the SBOM for an image `ghcr.io/owner/name@sha256:<hex>`:
 
 The self-test run proving this: see the Actions tab, workflow `self-test`.
 
+## Installing Syft
+
+GitHub now and then refuses the download of a release asset. The installer this action used before
+logged `received HTTP status=618` for the release's checksums file and had no second try, so a build
+failed although its image was pushed. `install-syft.sh` therefore:
+
+- downloads nothing when Syft's archive is already there: restored from the Actions cache (key
+  `sbom-action-syft-<version>-<runner.os>-<runner.arch>`, for example
+  `sbom-action-syft-1.57.1-Linux-X64`), or left by an earlier use of the action in the same job. The
+  cache is saved right after a download, not at the end of the job;
+- otherwise downloads the archive, and nothing else, up to five times, with a pause that grows from
+  15 to 60 seconds, each try getting a new link from GitHub. The tries take turns: the `gh` CLI with
+  the job's token (every GitHub-hosted runner has both), then `curl` on the public link, so that
+  what fails one way only is not asked for five times the same way. The token is not what avoids
+  the refusal, which has been reported for `gh release download` too: the cache and the new tries
+  are;
+- stops a download after two minutes and counts it as a failed try (`curl` always; `gh` where the
+  runner has the `timeout` command, which Linux runners do);
+- unpacks an archive only if its SHA-256 is the one `syft.sha256` pins, whether it was just
+  downloaded or comes from the cache. The checksums come with the action, not from the release.
+
+That check covers the archive, not the cache as a whole. Restoring a cache entry writes files, as
+with any use of `actions/cache`: the cache is as trustworthy as the workflows that can write it,
+those of the same branch and of the default branch.
+
+A run finds the caches of its own branch and of the default branch; a pull request's run, those of
+its base branch too. The first jobs after a change of version, or after seven days without a run,
+download. When several jobs start together without a cache, each downloads and one saves the
+archive; the cache step of the others then warns that the key is taken, which is expected.
+
+If the cache ever holds something else than the pinned archive, the action warns, does not use it and
+downloads. A cache entry is never overwritten, so the warning comes back on every run until the entry
+is deleted (`gh cache delete sbom-action-syft-1.57.1-Linux-X64`).
+
+The action's output `syft-downloaded` is `true` when that use of the action downloaded Syft, and
+`false` when the archive was already there.
+
+ORAS is still installed by `oras-project/setup-oras`, which downloads it from its GitHub release on
+every job, tries three times and checks it against a checksum it carries. That download has not
+been seen to fail.
+
+**To change the version of Syft**: write it in `action.yml` (step "Which Syft") and replace the lines
+of `syft.sha256` with those of the new release's `syft_<version>_checksums.txt`. A unit test fails
+while the file names there are not those of that version. The checksums themselves are checked by
+the self-test, which downloads the Linux x64 archive.
+
 ## Self-test
 
 `.github/workflows/self-test.yml` builds a throwaway image from `fixtures/workspace` (a small pnpm
@@ -77,12 +124,17 @@ workspace: `@fx/api` depends on `fastify` and the workspace package `@fx/schema`
 is attached, that `vitest` is absent and an OS component is present, and which lookup GHCR supports.
 It then builds `fixtures/image-only` (Alpine plus a config file), runs the action with
 `lockfile: none`, and checks that exactly one CycloneDX 1.6 artifact with the Alpine OS component and
-no bundled libraries is attached.
+no bundled libraries is attached. Last, it checks that Syft is installed once: the second use of the
+action in the job must say `syft-downloaded: false`, and so must a second job, on a new machine, which
+can only have found the archive in the Actions cache.
 
-`node --test` runs the unit tests of `merge.mjs` (Node 22, no dependencies).
+`node --test` runs the unit tests of `merge.mjs` and of `install-syft.sh` (Node 22, no dependencies;
+the downloads are played by stand-ins for `gh` and `curl` that fail when a test asks them to). One
+of them checks that `syft.sha256` names the archives of the version `action.yml` installs.
 
 ## Limits
 
+- Linux and macOS runners, x64 or arm64: the runners whose Syft archive `syft.sha256` pins.
 - pnpm lockfile v9 and npm `package-lock.json` v2/v3 only. Yarn and others are not read; the action
   fails with a clear message. For npm, dev-only entries (`dev: true`) are left out and workspace
   packages (`link: true`) are followed.

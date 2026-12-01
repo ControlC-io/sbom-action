@@ -1,0 +1,12 @@
+# SHA-256 of the Syft archives this action installs, one line per runner it supports: "<sha256>  <file name>".
+# install-syft.sh unpacks an archive only if it is the one named here, whether it was just downloaded or comes
+# from the Actions cache.
+#
+# To change the version of Syft: write it in action.yml (step "Which Syft"), and replace the lines below with those
+# of the new release's syft_<version>_checksums.txt (https://github.com/anchore/syft/releases), keeping their
+# format. A unit test fails while the file names below are not those of that version. The checksums themselves no
+# unit test can check: the self-test does, for the Linux x64 archive, by downloading it.
+bf52519eb57f675d47c07d43213cb6dff6449f3d6d1147ff6701ed91f44eef0c  syft_1.57.1_linux_amd64.tar.gz
+aa3d3e07344f590bcce8d31043b752daa76c8a56c2aa34ceeee63c6168152582  syft_1.57.1_linux_arm64.tar.gz
+2355758c1142982a67b309604c5d75effdbe638a57c771979ea8fd1a16656abc  syft_1.57.1_darwin_amd64.tar.gz
+e0a74a5d2688d1254b4e17b71f068a83215e3625f846265bf6614c7ba06f3a96  syft_1.57.1_darwin_arm64.tar.gz
